@@ -14031,6 +14031,17 @@
 				)
 			)
 		)
+		(property "LCSC" "C23162"
+			(at 292.1 45.72 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "1"
 			(uuid "2f5f8f58-7a04-4cce-b661-446842f5ec28")
 		)
@@ -15150,6 +15161,17 @@
 			)
 		)
 		(property "Description" "Resistor, small symbol"
+			(at 300.99 45.72 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C23162"
 			(at 300.99 45.72 0)
 			(hide yes)
 			(show_name no)
@@ -17012,7 +17034,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C165948 "
+		(property "LCSC" "C165948"
 			(at 40.64 170.18 0)
 			(hide yes)
 			(show_name no)
