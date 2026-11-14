@@ -1,68 +1,105 @@
-"""Arare_primary の親指基板を裏返し、本体基板とマウスバイトでつないだ面付け用の基板ファイルを生成する。
+"""Arare の親指基板を裏返し、本体基板とマウスバイトでつないだ面付け用の基板ファイルを生成する。
 
 KiCad 付属の Python で実行する:
-    & "C:\\Program Files\\KiCad\\10.0\\bin\\python.exe" tools/panelize_primary.py <入力.kicad_pcb> <出力.kicad_pcb>
+    & "C:\\Program Files\\KiCad\\10.0\\bin\\python.exe" tools/panelize.py --board <primary|secondary> <入力.kicad_pcb> <出力.kicad_pcb>
 """
 
 import argparse
+import math
 import shutil
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import pcbnew
 
-# 親指基板の範囲。本体基板の左列は y = 110.4375 まで伸びるが x <= 35.625 なので入らない
-THUMB_MIN_X = 54.0
-THUMB_MIN_Y = 83.0
 
-# 元の下辺 y = 117.5625 が y = 83.9375 に来て、本体基板の下辺との隙間が 2mm になる
-FLIP_CENTER_Y = 100.75
+@dataclass(frozen=True)
+class BoardConfig:
+    # 親指基板の範囲 (mm)。x は下限と上限のどちらか一方だけを使う基板もある
+    thumb_min_x: float
+    thumb_max_x: float
+    thumb_min_y: float
+    flip_center_y: float
+    main_edge_y: float
+    thumb_edge_y: float
+    # (左端, 右端) のタブの並び
+    tabs: tuple
 
-MAIN_EDGE_Y = 81.9375
-THUMB_EDGE_Y = 83.9375
 
-# (左端, 右端)。本体側は J3 の配線と右下のソケット、親指側は key16* の配線と SW16/SW17 のソケットを避けた位置
-TABS = [(55.0, 60.0), (91.0, 96.0)]
+BOARDS = {
+    # 本体基板の左列は y = 110.4375 まで伸びるが x <= 35.625 なので親指基板の範囲に入らない。
+    # タブは親指基板の下辺 (x 73.625〜111.625) の中で、本体側は右下のソケット、親指側は SW16/SW17 のソケットを避けた位置
+    "primary": BoardConfig(
+        thumb_min_x=54.0,
+        thumb_max_x=math.inf,
+        thumb_min_y=83.0,
+        flip_center_y=100.75,
+        main_edge_y=81.9375,
+        thumb_edge_y=83.9375,
+        tabs=((76.0, 81.0), (91.0, 96.0)),
+    ),
+    # primary を左右反転 (x' = 128.25 - x) した値。本体基板の右列は x >= 92.625 なので親指基板の範囲に入らない
+    "secondary": BoardConfig(
+        thumb_min_x=-math.inf,
+        thumb_max_x=74.25,
+        thumb_min_y=83.0,
+        flip_center_y=100.75,
+        main_edge_y=81.9375,
+        thumb_edge_y=83.9375,
+        tabs=((32.25, 37.25), (47.25, 52.25)),
+    ),
+}
 
 HOLE_DIAMETER = 0.6
 HOLE_PITCH = 0.975
 HOLE_OFFSETS = [-2, -1, 0, 1, 2]
 # 穴の 1/3 を基板側に食い込ませる
-MAIN_HOLE_Y = MAIN_EDGE_Y - 0.1
-THUMB_HOLE_Y = THUMB_EDGE_Y + 0.1
+HOLE_INSET = 0.1
 
 mm = pcbnew.FromMM
 to_mm = pcbnew.ToMM
 
 
-def in_thumb(item) -> bool:
+def in_thumb(cfg: BoardConfig, item) -> bool:
     # J2 (USB-C) は本体が基板端から外へはみ出しているので、フットプリントは外形ではなく位置で判定する
     if isinstance(item, pcbnew.FOOTPRINT):
         pos = item.GetPosition()
-        return pos.x >= mm(THUMB_MIN_X) and pos.y >= mm(THUMB_MIN_Y)
+        return (
+            cfg.thumb_min_x <= to_mm(pos.x) <= cfg.thumb_max_x
+            and to_mm(pos.y) >= cfg.thumb_min_y
+        )
     bbox = item.GetBoundingBox()
-    return bbox.GetLeft() >= mm(THUMB_MIN_X) and bbox.GetTop() >= mm(THUMB_MIN_Y)
+    return (
+        to_mm(bbox.GetLeft()) >= cfg.thumb_min_x
+        and to_mm(bbox.GetRight()) <= cfg.thumb_max_x
+        and to_mm(bbox.GetTop()) >= cfg.thumb_min_y
+    )
 
 
-def straddles_thumb(item) -> bool:
+def straddles_thumb(cfg: BoardConfig, item) -> bool:
     bbox = item.GetBoundingBox()
-    return bbox.GetRight() >= mm(THUMB_MIN_X) and bbox.GetBottom() >= mm(THUMB_MIN_Y)
+    return (
+        to_mm(bbox.GetRight()) >= cfg.thumb_min_x
+        and to_mm(bbox.GetLeft()) <= cfg.thumb_max_x
+        and to_mm(bbox.GetBottom()) >= cfg.thumb_min_y
+    )
 
 
-def flip_thumb(board: pcbnew.BOARD) -> int:
+def flip_thumb(cfg: BoardConfig, board: pcbnew.BOARD) -> int:
     items = (
         list(board.GetFootprints())
         + list(board.GetTracks())
         + list(board.Zones())
         + list(board.GetDrawings())
     )
-    centre = pcbnew.VECTOR2I(0, mm(FLIP_CENTER_Y))
+    centre = pcbnew.VECTOR2I(0, mm(cfg.flip_center_y))
     flipped = 0
     for item in items:
-        if in_thumb(item):
+        if in_thumb(cfg, item):
             item.Flip(centre, pcbnew.FLIP_DIRECTION_TOP_BOTTOM)
             flipped += 1
-        elif straddles_thumb(item):
+        elif straddles_thumb(cfg, item):
             # 範囲の境界をまたぐものは本体側として残す。想定外の物があれば気付けるように出す
             bbox = item.GetBoundingBox()
             print(
@@ -111,15 +148,15 @@ def open_edge(board: pcbnew.BOARD, y: float, x1: float, x2: float) -> int:
     return width
 
 
-def add_tabs(board: pcbnew.BOARD) -> None:
-    for x1, x2 in TABS:
-        width = open_edge(board, MAIN_EDGE_Y, x1, x2)
-        open_edge(board, THUMB_EDGE_Y, x1, x2)
+def add_tabs(cfg: BoardConfig, board: pcbnew.BOARD) -> None:
+    for x1, x2 in cfg.tabs:
+        width = open_edge(board, cfg.main_edge_y, x1, x2)
+        open_edge(board, cfg.thumb_edge_y, x1, x2)
         for x in (x1, x2):
             add_edge_line(
                 board,
-                pcbnew.VECTOR2I(mm(x), mm(MAIN_EDGE_Y)),
-                pcbnew.VECTOR2I(mm(x), mm(THUMB_EDGE_Y)),
+                pcbnew.VECTOR2I(mm(x), mm(cfg.main_edge_y)),
+                pcbnew.VECTOR2I(mm(x), mm(cfg.thumb_edge_y)),
                 width,
             )
 
@@ -143,21 +180,23 @@ def add_mouse_bite(board: pcbnew.BOARD, ref: str, cx: float, y: float) -> None:
         pad.SetPosition(pcbnew.VECTOR2I(mm(cx + i * HOLE_PITCH), mm(y)))
 
 
-def add_mouse_bites(board: pcbnew.BOARD) -> None:
+def add_mouse_bites(cfg: BoardConfig, board: pcbnew.BOARD) -> None:
     n = 1
-    for x1, x2 in TABS:
+    for x1, x2 in cfg.tabs:
         cx = (x1 + x2) / 2
-        for y in (MAIN_HOLE_Y, THUMB_HOLE_Y):
+        for y in (cfg.main_edge_y - HOLE_INSET, cfg.thumb_edge_y + HOLE_INSET):
             add_mouse_bite(board, f"MB{n}", cx, y)
             n += 1
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--board", required=True, choices=sorted(BOARDS), help="基板ごとの座標の設定")
     parser.add_argument("input", type=Path, help="設計の .kicad_pcb")
     parser.add_argument("output", type=Path, help="出力する面付けの .kicad_pcb")
     args = parser.parse_args()
 
+    cfg = BOARDS[args.board]
     src = args.input.resolve()
     dst = args.output.resolve()
     if src == dst:
@@ -165,9 +204,9 @@ def main() -> int:
         return 1
 
     board = pcbnew.LoadBoard(str(src))
-    flipped = flip_thumb(board)
-    add_tabs(board)
-    add_mouse_bites(board)
+    flipped = flip_thumb(cfg, board)
+    add_tabs(cfg, board)
+    add_mouse_bites(cfg, board)
 
     pcbnew.ZONE_FILLER(board).Fill(board.Zones())
 
