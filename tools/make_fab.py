@@ -6,6 +6,7 @@ KiCad 付属の Python で実行する:
 
 import argparse
 import csv
+import math
 import re
 import subprocess
 import sys
@@ -30,6 +31,24 @@ GERBER_LAYERS = [
 
 # ホットスワップソケットは手はんだ、テストパッドは部品なし、マウスバイトは面付けの穴
 NOT_ASSEMBLED = re.compile(r"^(SW\d+|TP1|MB\d+)$")
+
+# JLCPCBのBottom面プレビューに合わせたフットプリント別の補正表:
+#   パッケージ名 -> (rot_offset_deg, local_dx_mm, local_dy_mm)
+# KiCadのpos出力はBottom面でもTop面視点の回転角を出すため、JLCPCB側の回転角は
+# (-rot + rot_offset_deg) % 360 で変換する。local_dx/dyはB面ローカル座標(ピン側が+dy)
+CPL_CORRECTIONS = {
+    "USB_C_Receptacle_HRO_TYPE-C-31-M-12": (180.0, 0.0, 1.00),
+    "JUSHUO_AFC01-S08FCA-00_1x08-1MP_P0.5mm_Horizontal": (0.0, 0.0, 1.75),
+    "SOT-23-3": (0.0, 0.0, 0.0),
+    "QFN-56-1EP_7x7mm_P0.4mm_EP3.2x3.2mm": (180.0, 0.0, 0.0),
+    "SOT-23-6": (90.0, 0.0, 0.0),
+    "Winbond_USON-8-2EP_3x4mm_P0.8mm_EP0.2x0.8mm": (90.0, 0.0, 0.0),
+    "D_SOD-523": (0.0, 0.0, 0.0),
+    "D_SOD-323": (180.0, 0.0, 0.0),
+    "Crystal_SMD_3225-4Pin_3.2x2.5mm": (180.0, 0.0, 0.0),
+    "SW_SPST_SKQG_WithStem": (180.0, 0.0, 0.0),
+    "TSSOP-24_4.4x7.8mm_P0.65mm": (90.0, 0.0, 0.0),
+}
 
 
 def run_cli(*args: str) -> None:
@@ -139,7 +158,14 @@ def make_cpl(pcb: Path, out: Path) -> set:
         w = csv.writer(f, lineterminator="\n")
         w.writerow(["Designator", "Mid X", "Mid Y", "Layer", "Rotation"])
         for r in rows:
-            w.writerow([r["Ref"], r["PosX"], r["PosY"], "Bottom", r["Rot"]])
+            pkg = r["Package"].split(":", 1)[-1]
+            rot_off, lx, ly = CPL_CORRECTIONS.get(pkg, (0.0, 0.0, 0.0))
+            rot = float(r["Rot"])
+            rad = math.radians(rot)
+            x = float(r["PosX"]) + lx * math.cos(rad) + ly * math.sin(rad)
+            y = float(r["PosY"]) + lx * math.sin(rad) - ly * math.cos(rad)
+            jlc_rot = (-rot + rot_off) % 360.0
+            w.writerow([r["Ref"], f"{x:.6f}", f"{y:.6f}", "Bottom", f"{jlc_rot:.6f}"])
     return {r["Ref"] for r in rows}
 
 
