@@ -4,4 +4,6 @@
 *.kicad_prl
 docs/private/
 .claude
+AGENTS.md
 archive/
+__pycache__/
